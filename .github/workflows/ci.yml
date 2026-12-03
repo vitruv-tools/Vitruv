@@ -19,7 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macOS-latest]
+        # macOS only for nightly (schedule) and manual runs; PRs use Linux + Windows
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","windows-latest","macOS-latest"]' || '["ubuntu-latest","windows-latest"]') }}
 
     steps:
     - name: Checkout repository
