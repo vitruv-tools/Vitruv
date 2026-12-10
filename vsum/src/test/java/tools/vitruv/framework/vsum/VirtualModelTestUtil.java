@@ -21,6 +21,7 @@ import tools.vitruv.change.composite.recording.ChangeRecorder;
 import tools.vitruv.change.correspondence.Correspondence;
 import tools.vitruv.change.correspondence.view.EditableCorrespondenceModelView;
 import tools.vitruv.change.interaction.UserInteractionFactory;
+import tools.vitruv.change.propagation.ChangePropagationInvocation;
 import tools.vitruv.change.propagation.impl.AbstractChangePropagationSpecification;
 import tools.vitruv.change.utils.ResourceAccess;
 import tools.vitruv.framework.vsum.persistence.DefaultModelPersistence;
@@ -136,12 +137,12 @@ public final class VirtualModelTestUtil {
     }
 
     @Override
-    public void propagateChange(
+    public ChangePropagationInvocation propagateChange(
         EChange<EObject> change,
         EditableCorrespondenceModelView<Correspondence> correspondenceModel,
         ResourceAccess resourceAccess) {
       if (!doesHandleChange(change, correspondenceModel)) {
-        return;
+        return ChangePropagationInvocation.succeeded(this, List.of(change), List.of());
       }
 
       InsertRootEObject<EObject> typedChange = (InsertRootEObject<EObject>) change;
@@ -176,6 +177,7 @@ public final class VirtualModelTestUtil {
 
       URI resourceURI = typedChange.getResource().getURI();
       resourceAccess.persistAsRoot(correspondingRoot, getTargetResourceUri(resourceURI));
+      return ChangePropagationInvocation.succeeded(this, List.of(change), List.of());
     }
   }
 }
