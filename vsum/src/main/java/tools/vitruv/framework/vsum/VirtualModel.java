@@ -4,10 +4,18 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.eclipse.emf.ecore.EPackage;
+import tools.vitruv.change.atomic.uuid.Uuid;
+import tools.vitruv.change.composite.description.PropagatedChange;
+import tools.vitruv.change.composite.description.VitruviusChange;
 import tools.vitruv.change.composite.propagation.ChangeableModelRepository;
+import tools.vitruv.change.interaction.UserInteractionBase;
 import tools.vitruv.change.propagation.ChangePropagationMode;
+import tools.vitruv.change.propagation.ChangePropagationSpecification;
+import tools.vitruv.change.propagation.PropagationReport;
+import tools.vitruv.change.propagation.PropagationStepGuard;
 import tools.vitruv.framework.views.ViewProvider;
 import tools.vitruv.framework.views.ViewTypeProvider;
 import tools.vitruv.framework.vsum.constraints.ConstraintChecker;
@@ -39,6 +47,42 @@ public interface VirtualModel extends ChangeableModelRepository, ViewProvider, V
    * transitively propagated until no further changes are produced.
    */
   void setChangePropagationMode(ChangePropagationMode changePropagationMode);
+
+  /**
+   * Returns the {@link ChangePropagationSpecification} that further change the models in model
+   * repositories in response to model changes.
+   *
+   * @return {@link Iterable} of {@link ChangePropagationSpecification}
+   */
+  Iterable<ChangePropagationSpecification> getChangePropagationSpecifications();
+
+  /**
+   * Applies and propagates {@code change} under a {@link PropagationStepGuard}, e.g. to lock the
+   * models for concurrent propagations, and returns the {@link PropagationReport} instead of
+   * throwing for a halted propagation. Unlike {@link #propagateChange(VitruviusChange)}, this method does not
+   * synchronize on the virtual model, the guard is responsible for concurrency control. If the
+   * propagation does not complete, the guard has reverted its changes (see
+   * {@link PropagationStepGuard}), and the listeners are not notified of its end.
+   *
+   * <p>The models are saved (see {@link #setAutoSaveModels}), then {@code commit} runs, if the
+   * propagation completed, while the guard still holds its locks. If other propagations of this
+   * method are running, the save is deferred until the last of them finishes, because saving
+   * removes the correspondences of elements that are not in a resource anymore, which may be
+   * elements another running propagation has removed but not yet propagated; the models on disk
+   * are then not current when {@code commit} runs.
+   *
+   * @param change the change to propagate
+   * @param stepGuard the {@link PropagationStepGuard} of the propagation
+   * @param answers answers to the first user interactions, e.g. the
+   *     {@link PropagationReport#userInteractions()} of a halted propagation of the same change
+   * @param commit runs on the propagated changes if the propagation completed
+   * @return the {@link PropagationReport}
+   */
+  PropagationReport propagateChangeWithResult(
+      VitruviusChange<Uuid> change,
+      PropagationStepGuard stepGuard,
+      List<UserInteractionBase> answers,
+      Consumer<List<PropagatedChange>> commit);
 
   /**
    * Reads the models of this virtual model. The reader runs while the virtual model does not
@@ -187,6 +231,33 @@ public interface VirtualModel extends ChangeableModelRepository, ViewProvider, V
    */
   default boolean isConstraintValidationAfterPropagation() {
     return false;
+  }
+
+  /**
+   * Enables or disables saving the models automatically at the end of each change propagation.
+   * Enabled by default. A propagation that runs in parallel to others (see {@link
+   * #propagateChangeWithResult}) can disable it, because saving the models also cleans up the
+   * correspondences of elements that are not in a resource anymore, which may be elements another
+   * running propagation has removed but not yet finished propagating. The caller then saves the
+   * models itself, with {@code InternalVirtualModel#save()}, when no propagation is running.
+   *
+   * <p>With automatic saving disabled, the models on disk are not current after a propagation, so
+   * a commit action of {@link #propagateChangeWithResult} must not read them from disk.
+   *
+   * @param autoSaveModels whether the models are saved automatically after each propagation
+   * @throws UnsupportedOperationException if this virtual model cannot disable saving the models
+   */
+  default void setAutoSaveModels(boolean autoSaveModels) {
+    throw new UnsupportedOperationException("This virtual model cannot disable saving the models");
+  }
+
+  /**
+   * Checks whether the models are saved automatically at the end of each change propagation.
+   *
+   * @return {@code true} if enabled, which is the default
+   */
+  default boolean doesAutoSaveModels() {
+    return true;
   }
 
   /**

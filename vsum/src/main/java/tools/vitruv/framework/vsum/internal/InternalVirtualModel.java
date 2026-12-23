@@ -26,4 +26,12 @@ public interface InternalVirtualModel extends VirtualModel, ChangeableViewSource
 
   /** Disposes of the virtual model, releasing any resources held. */
   void dispose();
+
+  /**
+   * Saves the models, the correspondences and the UUIDs. This is done automatically at the end of
+   * each propagation unless {@link #setAutoSaveModels(boolean) disabled}. It removes the
+   * correspondences of elements that are not in a resource anymore, so it must not be called
+   * while a propagation that removes elements is running.
+   */
+  void save();
 }

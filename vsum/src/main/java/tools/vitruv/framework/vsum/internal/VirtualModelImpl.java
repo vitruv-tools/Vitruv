@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.logging.log4j.LogManager;
@@ -28,11 +29,15 @@ import tools.vitruv.change.correspondence.Correspondence;
 import tools.vitruv.change.correspondence.view.CorrespondenceModelView;
 import tools.vitruv.change.correspondence.view.EditableCorrespondenceModelView;
 import tools.vitruv.change.interaction.InternalUserInteractor;
+import tools.vitruv.change.interaction.UserInteractionBase;
 import tools.vitruv.change.propagation.ChangePropagationMode;
 import tools.vitruv.change.propagation.ChangePropagationObservableRegistry;
 import tools.vitruv.change.propagation.ChangePropagationObserver;
 import tools.vitruv.change.propagation.ChangePropagationSpecification;
+import tools.vitruv.change.propagation.ChangePropagationStatus;
 import tools.vitruv.change.propagation.ChangePropagationSpecificationProvider;
+import tools.vitruv.change.propagation.PropagationReport;
+import tools.vitruv.change.propagation.PropagationStepGuard;
 import tools.vitruv.change.propagation.impl.ChangePropagator;
 import tools.vitruv.framework.views.ViewSelector;
 import tools.vitruv.framework.views.ViewType;
@@ -68,6 +73,19 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
   private final List<ConstraintValidationListener> constraintValidationListeners =
       new CopyOnWriteArrayList<>();
   private volatile boolean constraintValidationAfterPropagation;
+  private volatile boolean autoSaveModels = true;
+
+  /**
+   * Guards {@link #propagationsRunning} and {@link #saveDeferred}, and is held while the models are
+   * saved automatically, so that no propagation can start while they are saved.
+   */
+  private final Object propagationGate = new Object();
+
+  /** The number of propagations of {@link #propagateChangeWithResult} that are running. */
+  private int propagationsRunning;
+
+  /** Whether an automatic save was deferred, because other propagations were running. */
+  private boolean saveDeferred;
   private volatile ChangePropagationMode changePropagationMode =
       ChangePropagationMode.TRANSITIVE_CYCLIC;
 
@@ -150,6 +168,16 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
     resourceRepository.loadExistingModels();
   }
 
+  /**
+   * Exposes the change propagation specifications for further analysis.
+   *
+   * @return {@link Iterable} of {@link ChangePropagationSpecification}.
+   */
+  @Override
+  public Iterable<ChangePropagationSpecification> getChangePropagationSpecifications() {
+    return changePropagationSpecificationProvider;
+  }
+
   @Override
   public synchronized EditableCorrespondenceModelView<Correspondence> getCorrespondenceModel() {
     return resourceRepository.getCorrespondenceModel();
@@ -165,7 +193,8 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
     return resourceRepository.getUuidResolver();
   }
 
-  private synchronized void save() {
+  @Override
+  public synchronized void save() {
     resourceRepository.saveOrDeleteModels();
   }
 
@@ -190,7 +219,9 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
     List<PropagatedChange> result =
         changePropagator.propagateChange(change, List.copyOf(changePropagationObservers));
     resourceRepository.propagationFinished(result);
-    save();
+    if (autoSaveModels) {
+      save();
+    }
 
     if (LOGGER.isTraceEnabled()) {
       LOGGER.trace(InfoMessages.TRACE_PROPAGATED_CHANGES, result);
@@ -200,6 +231,95 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
     LOGGER.info(InfoMessages.FINISH_PROPAGATION);
     validateAutomatically(Trigger.PROPAGATION);
     return result;
+  }
+
+  @Override
+  public PropagationReport propagateChangeWithResult(
+      VitruviusChange<Uuid> change,
+      PropagationStepGuard stepGuard,
+      List<UserInteractionBase> answers,
+      Consumer<List<PropagatedChange>> commit) {
+    synchronized (propagationGate) {
+      propagationsRunning++;
+    }
+    try {
+      return propagateChangeWithResultRunning(change, stepGuard, answers, commit);
+    } finally {
+      synchronized (propagationGate) {
+        propagationsRunning--;
+        if (propagationsRunning == 0 && saveDeferred) {
+          saveDeferred = false;
+          save();
+        }
+      }
+    }
+  }
+
+  /**
+   * Saves the models at the end of a propagation, unless other propagations of {@link
+   * #propagateChangeWithResult} are running: saving removes the correspondences of elements that
+   * are not in a resource anymore, which may be elements another running propagation has removed
+   * but not yet propagated, so the save is deferred until the last of the running propagations
+   * finishes, which then saves. While the models are saved, no propagation can start.
+   */
+  private void saveOrDefer() {
+    synchronized (propagationGate) {
+      if (propagationsRunning > 1) {
+        saveDeferred = true;
+      } else {
+        saveDeferred = false;
+        save();
+      }
+    }
+  }
+
+  private PropagationReport propagateChangeWithResultRunning(
+      VitruviusChange<Uuid> change,
+      PropagationStepGuard stepGuard,
+      List<UserInteractionBase> answers,
+      Consumer<List<PropagatedChange>> commit) {
+    checkNotNull(change, ErrorMessages.CHANGE_NULL);
+    checkNotNull(stepGuard, "The step guard must not be null");
+    checkNotNull(answers, "The answers must not be null");
+    checkNotNull(commit, "The commit action must not be null");
+    checkArgument(
+        change.containsConcreteChange(),
+        ErrorMessages.CHANGE_HAS_NO_CONCRETE_CHANGE,
+        System.lineSeparator(),
+        change);
+
+    LOGGER.info(InfoMessages.START_PROPAGATION);
+    startChangePropagation(change);
+
+    ChangePropagator changePropagator =
+        new ChangePropagator(
+            resourceRepository,
+            changePropagationSpecificationProvider,
+            userInteractor,
+            changePropagationMode);
+    changePropagator.setStepGuard(stepGuard);
+    // the models are saved first, as the commit action may read them from disk
+    PropagationReport report =
+        changePropagator.propagateChangeWithResult(
+            change,
+            List.copyOf(changePropagationObservers),
+            answers,
+            propagatedChanges -> {
+              if (autoSaveModels) {
+                saveOrDefer();
+              }
+              commit.accept(propagatedChanges);
+            });
+
+    if (report.status() == ChangePropagationStatus.SUCCEEDED) {
+      if (LOGGER.isTraceEnabled()) {
+        LOGGER.trace(InfoMessages.TRACE_PROPAGATED_CHANGES, report.propagatedChanges());
+      }
+      finishChangePropagation(change, report.propagatedChanges());
+      LOGGER.info(InfoMessages.FINISH_PROPAGATION);
+      validateAutomatically(Trigger.PROPAGATION);
+    }
+    return report;
   }
 
   private void startChangePropagation(VitruviusChange<Uuid> change) {
@@ -397,6 +517,16 @@ public class VirtualModelImpl implements InternalVirtualModel, ChangePropagation
   @Override
   public boolean isConstraintValidationAfterPropagation() {
     return constraintValidationAfterPropagation;
+  }
+
+  @Override
+  public void setAutoSaveModels(boolean autoSaveModels) {
+    this.autoSaveModels = autoSaveModels;
+  }
+
+  @Override
+  public boolean doesAutoSaveModels() {
+    return autoSaveModels;
   }
 
   @Override

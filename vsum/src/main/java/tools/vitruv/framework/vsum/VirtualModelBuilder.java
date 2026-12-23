@@ -45,6 +45,7 @@ public class VirtualModelBuilder {
   private Path storageFolder;
   private InternalUserInteractor userInteractor;
   private boolean constraintValidationAfterPropagation;
+  private boolean autoSaveModels = true;
   private ModelPersistence modelPersistence;
 
   /**
@@ -302,6 +303,18 @@ public class VirtualModelBuilder {
   }
 
   /**
+   * Saves the models automatically at the end of each change propagation (enabled by default), see
+   * {@link VirtualModel#setAutoSaveModels}.
+   *
+   * @param autoSaveModels whether the models are saved automatically after each propagation
+   * @return the builder instance
+   */
+  public VirtualModelBuilder withAutoSaveModels(boolean autoSaveModels) {
+    this.autoSaveModels = autoSaveModels;
+    return this;
+  }
+
+  /**
    * Sets the strategy that loads and stores the models, UUIDs and correspondences of the virtual
    * model. The last strategy set wins. Defaults to {@link DefaultModelPersistence#create()}:
    * delta-based, unless the system property {@value DefaultModelPersistence#PROPERTY} says
@@ -376,6 +389,7 @@ public class VirtualModelBuilder {
     vsum.loadExistingModels();
     vsum.loadConstraints();
     vsum.setConstraintValidationAfterPropagation(constraintValidationAfterPropagation);
+    vsum.setAutoSaveModels(autoSaveModels);
 
     try {
       ProjectMarker.getProjectRootFolder(storageFolder);
